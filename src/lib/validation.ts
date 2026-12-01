@@ -134,3 +134,50 @@ export function isValidUsername(value: string): boolean {
   const trimmed = value.trim();
   return trimmed.length >= 3 && trimmed.length <= 32 && /^[a-zA-Z0-9._-]+$/.test(trimmed);
 }
+
+const RESERVED_USERNAMES = new Set([
+  'admin',
+  'administrator',
+  'superadmin',
+  'root',
+  'owner',
+  'founder',
+  'developer',
+  'dev',
+  'mod',
+  'moderator',
+  'modder',
+  'staff',
+  'support',
+  'helpdesk',
+  'system',
+  'sysadmin',
+  'ase',
+  'asegroup',
+  'aserp',
+  'aseroleplay',
+  'official',
+  'president',
+  'ceo',
+  'cto',
+  'headadmin',
+  'head',
+  'manager',
+  'api',
+  'auth',
+  'login',
+  'register',
+  'logout',
+  'null',
+  'undefined',
+  'test',
+  'guest',
+  'bot',
+  'webhook',
+  'discord',
+]);
+
+export function isReservedUsername(value: string): boolean {
+  const normalized = value.trim().toLowerCase().replace(/[._-]/g, '');
+  return RESERVED_USERNAMES.has(normalized) || RESERVED_USERNAMES.has(value.trim().toLowerCase());
+}

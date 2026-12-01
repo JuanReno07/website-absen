@@ -238,6 +238,12 @@ export async function GET(request: Request) {
       },
     });
   } catch (error: any) {
+    if (error?.message === 'UNAUTHORIZED') {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    if (error?.message === 'FORBIDDEN') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
     console.error('Export error:', error);
     return NextResponse.json({ error: 'Gagal mengekspor laporan.' }, { status: 500 });
   }

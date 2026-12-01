@@ -4,14 +4,15 @@ import { prisma } from '@/lib/db';
 import { getClientIp } from '@/lib/device-parser';
 import {
   isPrivilegedPositionName,
+  isReservedUsername,
   isValidSteamHex,
   isValidUsername,
   validatePasswordStrength,
 } from '@/lib/validation';
 
 const MAX_REGISTER_BODY_BYTES = 8192; // 8 KB max request body
-const REGISTER_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
-const MAX_REGISTER_ATTEMPTS_PER_IP = 5;
+const REGISTER_WINDOW_MS = 30 * 60 * 1000; // 30 minutes
+const MAX_REGISTER_ATTEMPTS_PER_IP = 3;
 const registerAttempts = new Map<string, { count: number; resetAt: number }>();
 
 export async function POST(request: Request) {
@@ -134,6 +135,23 @@ export async function POST(request: Request) {
       );
     }
 
+    // Block reserved system/brand usernames (owner, developer, admin, asegroup, ase, etc.)
+    if (isReservedUsername(cleanUsername)) {
+      return NextResponse.json(
+        { error: 'Registrasi tidak dapat diproses. Periksa kembali data identitas Anda atau hubungi Admin.' },
+        { status: 400 }
+      );
+    }
+
+    // Optional invite code enforcement if REGISTRATION_INVITE_CODE is configured in env
+    const requiredInviteCode = process.env.REGISTRATION_INVITE_CODE?.trim();
+    if (requiredInviteCode && body.invite_code !== requiredInviteCode) {
+      return NextResponse.json(
+        { error: 'Kode undangan pendaftaran tidak valid atau diperlukan.' },
+        { status: 403 }
+      );
+    }
+
     // Verify position exists, is active, and is NOT a privileged position
     const position = await prisma.position.findUnique({
       where: { id: cleanPositionId },
@@ -145,13 +163,13 @@ export async function POST(request: Request) {
       );
     }
 
-    // Check uniqueness for both Steam Hex and Username without revealing which field collided
-    const [existingSteam, existingUsername] = await Promise.all([
+    // Check uniqueness for Steam Hex and case-insensitive Username without revealing which field collided
+    const [existingSteam, existingUsernameRows] = await Promise.all([
       prisma.user.findUnique({ where: { steam_hex: cleanSteamHex }, select: { id: true } }),
-      prisma.user.findUnique({ where: { username: cleanUsername }, select: { id: true } }),
+      prisma.$queryRaw<Array<{ id: string }>>`SELECT id FROM "User" WHERE LOWER(username) = ${cleanUsername.toLowerCase()} LIMIT 1`,
     ]);
 
-    if (existingSteam || existingUsername) {
+    if (existingSteam || existingUsernameRows.length > 0) {
       return NextResponse.json(
         { error: 'Registrasi tidak dapat diproses. Periksa kembali data identitas Anda atau hubungi Admin.' },
         { status: 400 }
