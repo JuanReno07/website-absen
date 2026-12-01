@@ -127,6 +127,7 @@ export default function RegisterPage() {
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
+                maxLength={32}
                 placeholder="misal: alexrider"
                 className="w-full px-3.5 py-2.5 bg-slate-950/80 border border-slate-700/80 rounded-xl text-sm text-slate-100 placeholder-slate-500 focus:border-brand-500"
               />
@@ -139,7 +140,8 @@ export default function RegisterPage() {
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimal 8 karakter"
+                maxLength={72}
+                placeholder="Min. 8 karakter (huruf + angka/simbol)"
                 className="w-full px-3.5 py-2.5 bg-slate-950/80 border border-slate-700/80 rounded-xl text-sm text-slate-100 placeholder-slate-500 focus:border-brand-500"
               />
             </div>
@@ -151,6 +153,7 @@ export default function RegisterPage() {
                 type="text"
                 value={discordName}
                 onChange={(e) => setDiscordName(e.target.value)}
+                maxLength={64}
                 placeholder="misal: AlexRider#1234"
                 className="w-full px-3.5 py-2.5 bg-slate-950/80 border border-slate-700/80 rounded-xl text-sm text-slate-100 placeholder-slate-500 focus:border-brand-500"
               />
@@ -179,6 +182,7 @@ export default function RegisterPage() {
                 type="text"
                 value={oocName}
                 onChange={(e) => setOocName(e.target.value)}
+                maxLength={64}
                 placeholder="Nama asli / OOC Anda"
                 className="w-full px-3.5 py-2.5 bg-slate-950/80 border border-slate-700/80 rounded-xl text-sm text-slate-100 placeholder-slate-500 focus:border-brand-500"
               />
@@ -191,7 +195,8 @@ export default function RegisterPage() {
                 type="text"
                 value={steamHex}
                 onChange={(e) => setSteamHex(e.target.value)}
-                placeholder="1100001xxxxxxxx"
+                maxLength={32}
+                placeholder="1100001xxxxxxxx atau STEAM_0:1:..."
                 className="w-full px-3.5 py-2.5 bg-slate-950/80 border border-slate-700/80 rounded-xl text-sm text-slate-100 font-mono placeholder-slate-500 focus:border-brand-500"
               />
             </div>

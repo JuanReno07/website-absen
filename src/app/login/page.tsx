@@ -80,9 +80,9 @@ export default function LoginPage() {
         return;
       }
 
-      if (typeof window !== 'undefined' && data.user) {
+      if (typeof window !== 'undefined') {
         try {
-          localStorage.setItem('ase_user_session', JSON.stringify(data.user));
+          localStorage.removeItem('ase_user_session');
         } catch (e) { }
       }
 

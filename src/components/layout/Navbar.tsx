@@ -47,14 +47,11 @@ export default function Navbar({
   const [currentLogo, setCurrentLogo] = useState<string>(initialLogoUrl || DEFAULT_LOGO);
   const [currentSystemName, setCurrentSystemName] = useState<string>(initialSystemName || DEFAULT_NAME);
 
-  // Read localStorage after client mount to eliminate React Error #418, #423, #425
+  // Read localStorage only for non-sensitive UI branding (never store user session/role in localStorage)
   useEffect(() => {
     if (typeof window !== 'undefined') {
       try {
-        if (!initialUser) {
-          const cachedUser = localStorage.getItem('ase_user_session');
-          if (cachedUser) setCurrentUser(JSON.parse(cachedUser));
-        }
+        localStorage.removeItem('ase_user_session');
         if (!initialLogoUrl) {
           const cachedLogo = localStorage.getItem('ase_system_logo');
           if (cachedLogo) setCurrentLogo(cachedLogo);
@@ -65,17 +62,12 @@ export default function Navbar({
         }
       } catch (e) {}
     }
-  }, [initialUser, initialLogoUrl, initialSystemName]);
+  }, [initialLogoUrl, initialSystemName]);
 
   // Sync if parent page passes updated user prop
   useEffect(() => {
     if (initialUser) {
       setCurrentUser(initialUser);
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem('ase_user_session', JSON.stringify(initialUser));
-        } catch (e) {}
-      }
     }
   }, [initialUser]);
 
@@ -85,14 +77,8 @@ export default function Navbar({
       .then((data) => {
         if (data.authenticated && data.user) {
           setCurrentUser(data.user);
-          try {
-            localStorage.setItem('ase_user_session', JSON.stringify(data.user));
-          } catch (e) {}
         } else if (data.authenticated === false) {
           setCurrentUser(null);
-          try {
-            localStorage.removeItem('ase_user_session');
-          } catch (e) {}
         }
 
         if (data.settings) {
@@ -126,9 +112,6 @@ export default function Navbar({
       }
       if (e.key === 'ase_system_name' && e.newValue) {
         setCurrentSystemName(e.newValue);
-      }
-      if (e.key === 'ase_user_session' && e.newValue) {
-        try { setCurrentUser(JSON.parse(e.newValue)); } catch (ex) {}
       }
     };
     window.addEventListener('storage', handleStorageChange);

@@ -4,22 +4,30 @@ import { prisma } from '@/lib/db';
 import { signJwt, COOKIE_NAME } from '@/lib/auth';
 import { getClientIp, parseUserAgent } from '@/lib/device-parser';
 
-const LOGIN_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
-const MAX_FAILED_ATTEMPTS = 8;
+const MAX_LOGIN_BODY_BYTES = 4096; // 4 KB max request body
+const BACKOFF_WINDOW_MS = 10 * 60 * 1000; // Decay window for failure counter
+const BACKOFF_SCHEDULE_SEC = [0, 0, 0, 0, 5, 15, 30, 60, 120]; // Progressive backoff (max 2 min, never 10 min hard lock)
 const DUMMY_BCRYPT_HASH = '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
 
-const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+interface AttemptRecord {
+  count: number;
+  blockedUntil: number;
+  expiresAt: number;
+}
+
+const loginAttempts = new Map<string, AttemptRecord>();
 
 function checkRateLimit(key: string): { allowed: boolean; retryAfterSec: number } {
   const now = Date.now();
   const entry = loginAttempts.get(key);
-  if (!entry || now > entry.resetAt) {
+  if (!entry || now > entry.expiresAt) {
+    if (entry) loginAttempts.delete(key);
     return { allowed: true, retryAfterSec: 0 };
   }
-  if (entry.count >= MAX_FAILED_ATTEMPTS) {
+  if (now < entry.blockedUntil) {
     return {
       allowed: false,
-      retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
+      retryAfterSec: Math.max(1, Math.ceil((entry.blockedUntil - now) / 1000)),
     };
   }
   return { allowed: true, retryAfterSec: 0 };
@@ -29,20 +37,58 @@ function recordFailedAttempt(key: string) {
   const now = Date.now();
   if (loginAttempts.size > 2000) {
     loginAttempts.forEach((val, k) => {
-      if (now > val.resetAt) loginAttempts.delete(k);
+      if (now > val.expiresAt) loginAttempts.delete(k);
     });
   }
+
   const entry = loginAttempts.get(key);
-  if (!entry || now > entry.resetAt) {
-    loginAttempts.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
-  } else {
-    entry.count += 1;
-  }
+  const nextCount = !entry || now > entry.expiresAt ? 1 : entry.count + 1;
+  const delaySec =
+    BACKOFF_SCHEDULE_SEC[Math.min(nextCount - 1, BACKOFF_SCHEDULE_SEC.length - 1)];
+
+  loginAttempts.set(key, {
+    count: nextCount,
+    blockedUntil: delaySec > 0 ? now + delaySec * 1000 : 0,
+    expiresAt: now + BACKOFF_WINDOW_MS,
+  });
 }
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json();
+    // Reject oversized payloads before parsing JSON
+    const contentLength = Number(request.headers.get('content-length') || '0');
+    if (contentLength > MAX_LOGIN_BODY_BYTES) {
+      return NextResponse.json(
+        { error: 'Ukuran permintaan terlalu besar.' },
+        { status: 413 }
+      );
+    }
+
+    const rawText = await request.text();
+    if (Buffer.byteLength(rawText, 'utf8') > MAX_LOGIN_BODY_BYTES) {
+      return NextResponse.json(
+        { error: 'Ukuran permintaan terlalu besar.' },
+        { status: 413 }
+      );
+    }
+
+    let body: any;
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      return NextResponse.json(
+        { error: 'Format permintaan tidak valid.' },
+        { status: 400 }
+      );
+    }
+
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json(
+        { error: 'Format permintaan tidak valid.' },
+        { status: 400 }
+      );
+    }
+
     const { username, password } = body;
 
     if (!username || !password || typeof username !== 'string' || typeof password !== 'string') {
@@ -52,7 +98,14 @@ export async function POST(request: Request) {
       );
     }
 
-    if (username.length > 100 || Buffer.byteLength(password, 'utf8') > 72) {
+    const normalizedUsername = username.trim();
+    if (
+      normalizedUsername.length === 0 ||
+      normalizedUsername.length > 50 ||
+      Buffer.byteLength(password, 'utf8') > 72
+    ) {
+      // Run dummy bcrypt so invalid-length rejections do not leak timing
+      await bcrypt.compare(password.slice(0, 72), DUMMY_BCRYPT_HASH);
       return NextResponse.json(
         { error: 'Username atau password yang Anda masukkan salah.' },
         { status: 401 }
@@ -60,7 +113,7 @@ export async function POST(request: Request) {
     }
 
     const ipAddress = getClientIp(request);
-    const normalizedUsername = username.trim();
+    // Scoped strictly to (IP + username) with progressive backoff so another IP cannot DoS a user
     const rateKey = `${ipAddress}:${normalizedUsername.toLowerCase()}`;
 
     const rateStatus = checkRateLimit(rateKey);
@@ -69,13 +122,19 @@ export async function POST(request: Request) {
         {
           error: `Terlalu banyak percobaan login gagal. Silakan coba lagi dalam ${rateStatus.retryAfterSec} detik.`,
         },
-        { status: 429 }
+        {
+          status: 429,
+          headers: {
+            'Retry-After': String(rateStatus.retryAfterSec),
+          },
+        }
       );
     }
 
+    // Query ONLY the User row (no relation include) so existing vs non-existing users
+    // execute the exact same single DB round-trip before bcrypt.compare.
     const user = await prisma.user.findUnique({
       where: { username: normalizedUsername },
-      include: { position: true },
     });
 
     const isPasswordValid = await bcrypt.compare(
@@ -100,6 +159,14 @@ export async function POST(request: Request) {
 
     loginAttempts.delete(rateKey);
 
+    // Fetch position only after authentication succeeds
+    const position = user.position_id
+      ? await prisma.position.findUnique({
+          where: { id: user.position_id },
+          select: { name: true },
+        })
+      : null;
+
     // Extract User Agent Device Info
     const userAgentStr = request.headers.get('user-agent') || '';
     const parsedDevice = parseUserAgent(userAgentStr);
@@ -114,7 +181,7 @@ export async function POST(request: Request) {
         device_type: parsedDevice.deviceType,
         browser_name: parsedDevice.browserName,
         os_name: parsedDevice.osName,
-        user_agent: userAgentStr,
+        user_agent: userAgentStr.slice(0, 500),
         is_active: true,
       },
     });
@@ -147,7 +214,7 @@ export async function POST(request: Request) {
         discord_name: user.discord_name,
         ooc_name: user.ooc_name,
         steam_hex: user.steam_hex,
-        position_name: user.position?.name || 'Anggota',
+        position_name: position?.name || 'Anggota',
       },
     });
 

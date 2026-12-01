@@ -2,7 +2,14 @@ import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/db';
 import { getClientIp } from '@/lib/device-parser';
+import {
+  isPrivilegedPositionName,
+  isValidSteamHex,
+  isValidUsername,
+  validatePasswordStrength,
+} from '@/lib/validation';
 
+const MAX_REGISTER_BODY_BYTES = 8192; // 8 KB max request body
 const REGISTER_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_REGISTER_ATTEMPTS_PER_IP = 5;
 const registerAttempts = new Map<string, { count: number; resetAt: number }>();
@@ -19,74 +26,158 @@ export async function POST(request: Request) {
       );
     }
 
-    const body = await request.json();
+    // Reject oversized request payloads before parsing JSON
+    const contentLength = Number(request.headers.get('content-length') || '0');
+    if (contentLength > MAX_REGISTER_BODY_BYTES) {
+      return NextResponse.json(
+        { error: 'Ukuran permintaan terlalu besar.' },
+        { status: 413 }
+      );
+    }
+
+    const rawText = await request.text();
+    if (Buffer.byteLength(rawText, 'utf8') > MAX_REGISTER_BODY_BYTES) {
+      return NextResponse.json(
+        { error: 'Ukuran permintaan terlalu besar.' },
+        { status: 413 }
+      );
+    }
+
+    let body: any;
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      return NextResponse.json(
+        { error: 'Format permintaan tidak valid.' },
+        { status: 400 }
+      );
+    }
+
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json(
+        { error: 'Format permintaan tidak valid.' },
+        { status: 400 }
+      );
+    }
+
     const { username, password, discord_name, position_id, ooc_name, steam_hex } = body;
 
-    if (!username || !password || !discord_name || !position_id || !ooc_name || !steam_hex) {
+    if (
+      typeof username !== 'string' ||
+      typeof password !== 'string' ||
+      typeof discord_name !== 'string' ||
+      typeof position_id !== 'string' ||
+      typeof ooc_name !== 'string' ||
+      typeof steam_hex !== 'string'
+    ) {
+      return NextResponse.json(
+        { error: 'Seluruh kolom pendaftaran wajib diisi dengan format teks yang valid.' },
+        { status: 400 }
+      );
+    }
+
+    const cleanUsername = username.trim();
+    const cleanDiscord = discord_name.trim();
+    const cleanPositionId = position_id.trim();
+    const cleanOoc = ooc_name.trim();
+    const cleanSteamHex = steam_hex.trim();
+
+    if (!cleanUsername || !password || !cleanDiscord || !cleanPositionId || !cleanOoc || !cleanSteamHex) {
       return NextResponse.json(
         { error: 'Seluruh kolom pendaftaran wajib diisi.' },
         { status: 400 }
       );
     }
 
-    if (
-      typeof password !== 'string' ||
-      password.length < 8 ||
-      Buffer.byteLength(password, 'utf8') > 72
-    ) {
+    // Strict length and format validation (prevents storage bloat & garbage data)
+    if (!isValidUsername(cleanUsername)) {
       return NextResponse.json(
-        { error: 'Password harus terdiri dari 8 hingga 72 byte (UTF-8).' },
+        { error: 'Username harus 3–32 karakter (hanya huruf, angka, titik, garis bawah, atau strip).' },
         { status: 400 }
       );
     }
 
-    // Verify position exists
+    if (cleanDiscord.length < 2 || cleanDiscord.length > 64) {
+      return NextResponse.json(
+        { error: 'Nama Discord harus terdiri dari 2 hingga 64 karakter.' },
+        { status: 400 }
+      );
+    }
+
+    if (cleanOoc.length < 2 || cleanOoc.length > 64) {
+      return NextResponse.json(
+        { error: 'Nama OOC harus terdiri dari 2 hingga 64 karakter.' },
+        { status: 400 }
+      );
+    }
+
+    if (cleanPositionId.length > 64) {
+      return NextResponse.json(
+        { error: 'Jabatan yang dipilih tidak valid.' },
+        { status: 400 }
+      );
+    }
+
+    if (!isValidSteamHex(cleanSteamHex)) {
+      return NextResponse.json(
+        { error: 'Format Steam Hex tidak valid. Contoh: 1100001xxxxxxxx, steam:1100001xxxxxxxx, atau STEAM_0:1:123456.' },
+        { status: 400 }
+      );
+    }
+
+    // Enforce strong password policy
+    const passwordCheck = validatePasswordStrength(password, cleanUsername);
+    if (!passwordCheck.valid) {
+      return NextResponse.json(
+        { error: passwordCheck.error },
+        { status: 400 }
+      );
+    }
+
+    // Verify position exists, is active, and is NOT a privileged position
     const position = await prisma.position.findUnique({
-      where: { id: String(position_id).trim() },
+      where: { id: cleanPositionId },
     });
-    if (!position || !position.is_active) {
+    if (!position || !position.is_active || isPrivilegedPositionName(position.name)) {
       return NextResponse.json(
-        { error: 'Jabatan yang dipilih tidak valid atau tidak aktif.' },
+        { error: 'Jabatan yang dipilih tidak tersedia untuk pendaftaran mandiri. Silakan pilih jabatan anggota.' },
         { status: 400 }
       );
     }
 
-    // Check unique Steam Hex
-    const existingSteam = await prisma.user.findUnique({
-      where: { steam_hex: String(steam_hex).trim() },
-    });
-    if (existingSteam) {
-      return NextResponse.json(
-        { error: 'Steam Hex sudah terdaftar di sistem. Gunakan Steam Hex milik Anda.' },
-        { status: 400 }
-      );
-    }
+    // Check uniqueness for both Steam Hex and Username without revealing which field collided
+    const [existingSteam, existingUsername] = await Promise.all([
+      prisma.user.findUnique({ where: { steam_hex: cleanSteamHex }, select: { id: true } }),
+      prisma.user.findUnique({ where: { username: cleanUsername }, select: { id: true } }),
+    ]);
 
-    // Check unique Username
-    const existingUsername = await prisma.user.findUnique({
-      where: { username: String(username).trim() },
-    });
-    if (existingUsername) {
+    if (existingSteam || existingUsername) {
       return NextResponse.json(
-        { error: 'Username sudah digunakan. Silakan pilih username lain.' },
+        { error: 'Registrasi tidak dapat diproses. Periksa kembali data identitas Anda atau hubungi Admin.' },
         { status: 400 }
       );
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
 
-    const newUser = await prisma.user.create({
+    await prisma.user.create({
       data: {
-        username: String(username).trim().slice(0, 50),
+        username: cleanUsername,
         password_hash: passwordHash,
-        discord_name: String(discord_name).trim().slice(0, 80),
-        position_id: String(position_id).trim(),
-        ooc_name: String(ooc_name).trim().slice(0, 80),
-        steam_hex: String(steam_hex).trim().slice(0, 50),
+        discord_name: cleanDiscord,
+        position_id: position.id,
+        ooc_name: cleanOoc,
+        steam_hex: cleanSteamHex,
         role: 'MEMBER',
         is_active: false, // Requires Admin Activation
       },
     });
+
+    if (registerAttempts.size > 2000) {
+      registerAttempts.forEach((val, k) => {
+        if (now > val.resetAt) registerAttempts.delete(k);
+      });
+    }
 
     if (!rateEntry || now > rateEntry.resetAt) {
       registerAttempts.set(ip, { count: 1, resetAt: now + REGISTER_WINDOW_MS });
@@ -97,7 +188,6 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       message: 'Registrasi berhasil! Akun Anda membutuhkan persetujuan Admin sebelum dapat login.',
-      user_id: newUser.id,
     });
   } catch (error: any) {
     console.error('Registration error:', error);
